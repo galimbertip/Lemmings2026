@@ -30,7 +30,6 @@
   const REVEAL_CELL = 8;       // griglia della memoria delle zone già viste
   const BASE_CAP = '#8A5CF6';
   const STEM = '#EFE8FF';
-  const BRICK = [207, 198, 238];
   const STORAGE_KEY = 'gpverse.nailcap.progress.v1';
 
   // Ruoli: "trait" = tratto permanente che si somma al ruolo (Parasol, Clinger)
@@ -48,18 +47,8 @@
   };
   const ROLE_ORDER = ['stump', 'rooter', 'parasol', 'ram', 'stretch', 'clinger', 'puff', 'glow', 'sprout', 'mycelink'];
 
-  // Ambientazione: sottobosco notturno bioluminescente (palette GPverse)
-  const THEME = {
-    sky: ['#060914', '#0F0D26', '#1A1034'],
-    far: '#161538',
-    farGlow: 'rgba(61, 232, 240, 0.10)',
-    near: '#0E0B22',
-    rock: [[40, 34, 62], [33, 28, 52], [46, 39, 72]],
-    vein: [74, 60, 118],
-    edge: [[61, 232, 240], [30, 138, 146], [44, 70, 92]],
-    under: [78, 56, 132],
-    sprout: [184, 255, 249]
-  };
+  // Disegni (js/art.js): creatura, sfondi dei mondi, roccia, ingresso e uscita
+  const Art = window.NailcapArt;
 
   const LEVELS = window.NAILCAP_LEVELS;
   const WORLDS = window.NAILCAP_WORLDS;
@@ -70,17 +59,21 @@
   const canvas = $('game');
   const ctx = canvas.getContext('2d');
   const terrainCanvas = document.createElement('canvas');
-  terrainCanvas.width = W;
-  terrainCanvas.height = H;
+  terrainCanvas.width = W * Art.TS;
+  terrainCanvas.height = H * Art.TS;
   const tctx = terrainCanvas.getContext('2d');
-  const bgCanvas = document.createElement('canvas');
-  bgCanvas.width = W;
-  bgCanvas.height = H;
+  const plantCanvas = document.createElement('canvas');   // erba, cristalli e radichette
+  plantCanvas.width = W * Art.TS;
+  plantCanvas.height = H * Art.TS;
+  const pctx = plantCanvas.getContext('2d');
+  const bgCanvas = document.createElement('canvas');      // sfondo grande quanto lo schermo di gioco
   const bctx = bgCanvas.getContext('2d');
   const darkCanvas = document.createElement('canvas');
   darkCanvas.width = W;
   darkCanvas.height = H;
   const dctx = darkCanvas.getContext('2d');
+  const seenCanvas = document.createElement('canvas');    // zone già viste, sfumate
+  const sctx = seenCanvas.getContext('2d');
   const portraitQuery = window.matchMedia('(orientation: portrait) and (max-width: 900px)');
 
   // ---------- Stato ----------
@@ -88,6 +81,12 @@
   let mask = new Uint8Array(W * H);
   let shelfId = new Uint8Array(W * H);   // quale mensola occupa il pixel (statico per livello)
   let shelfLit = [];                     // mensole accese in questo istante
+  let painted = mask;                    // terreno come risulta già dipinto (solo grafica)
+  let exitScale = 1;                     // uscita più piccola se sopra c'è poco spazio (solo grafica)
+  let origMask = mask;                   // terreno all'inizio del livello (solo grafica)
+  let rock = null;                       // materia della roccia del mondo (solo grafica)
+  let plantList = [];
+  let plantsDirty = false;
   let revealed = null;                   // zone già viste nei livelli bui (solo grafica)
   let state = null;
   let ambient = [];
@@ -220,43 +219,45 @@
     });
   }
 
-  // Disegna il terreno a partire dalla mask (all'avvio e dopo ogni riavvolgimento)
-  function paintTerrain() {
-    const img = tctx.createImageData(W, H);
-    const d = img.data;
-    const put = (k, c, a) => { const p = k * 4; d[p] = c[0]; d[p + 1] = c[1]; d[p + 2] = c[2]; d[p + 3] = a === undefined ? 255 : a; };
-    for (let y = 0; y < H; y++) {
-      for (let x = 0; x < W; x++) {
-        const k = y * W + x;
-        if (!mask[k] || mask[k] === 3) continue;
-        if (mask[k] === 2) { put(k, BRICK); continue; }
-        let depth = 0;
-        while (depth < 4 && y - depth - 1 >= 0 && mask[(y - depth - 1) * W + x]) depth++;
-        const topIsAir = y - depth - 1 < 0 || !mask[(y - depth - 1) * W + x];
-        const belowIsAir = y + 1 < H && !mask[(y + 1) * W + x];
-        let c;
-        if (depth < 3 && topIsAir && y > 0) {
-          c = THEME.edge[depth];
-        } else if (belowIsAir) {
-          c = THEME.under;
-        } else {
-          // micelio: venature chiare che attraversano la roccia
-          const v = Math.sin(x * 0.09 + Math.sin(y * 0.07) * 2.2) + Math.sin(y * 0.13 + x * 0.031);
-          if (v > 1.72) c = THEME.vein;
-          else {
-            const n = ((x * 7 + y * 13) ^ (x * y)) & 15;
-            c = n < 2 ? THEME.rock[2] : n < 5 ? THEME.rock[1] : THEME.rock[0];
-          }
-        }
-        put(k, c);
-        // germogli luminosi sulle superfici
-        if (depth === 0 && topIsAir && y > 2 && ((x * 2654435761) >>> 0) % 41 === 0) {
-          put(k - W, THEME.sprout, 200);
-          put(k - 2 * W, THEME.sprout, 120);
-        }
-      }
+  // Disegna il terreno a partire dalla mask: tutto a inizio livello, dopo un riavvolgimento
+  // solo il rettangolo che è cambiato (così la timeline scorre fluida)
+  function paintTerrain(all) {
+    if (all) {
+      Art.terrain(tctx, rock, mask, origMask, 0, 0, W, H);
+      painted = mask.slice();
+      plantsDirty = true;
+      return;
     }
-    tctx.putImageData(img, 0, 0);
+    let x0 = W, y0 = H, x1 = -1, y1 = -1;
+    for (let k = 0; k < mask.length; k++) {
+      if (mask[k] === painted[k]) continue;
+      const x = k % W, y = (k / W) | 0;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+    }
+    if (x1 >= 0) touchTerrain(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+  }
+
+  // Ridipinge solo la zona toccata da uno scavo o da un mattone, con i bordi vicini.
+  // Durante la risimulazione silenziosa si salta: alla fine si ridipinge tutto una volta.
+  function touchTerrain(x0, y0, w, h) {
+    if (state && state.silent) return;
+    Art.terrain(tctx, rock, mask, origMask, x0 - 4, y0 - 6, w + 8, h + 17);
+    for (let j = Math.max(0, y0); j < Math.min(H, y0 + h); j++) {
+      const a = j * W + Math.max(0, x0), b = j * W + Math.min(W, x0 + w);
+      painted.set(mask.subarray(a, b), a);
+    }
+    plantsDirty = true;
+  }
+
+  function paintPlants() {
+    pctx.setTransform(1, 0, 0, 1, 0, 0);
+    pctx.clearRect(0, 0, plantCanvas.width, plantCanvas.height);
+    pctx.setTransform(Art.TS, 0, 0, Art.TS, 0, 0);
+    Art.drawPlants(pctx, state.level.world, plantList, mask, W);
+    plantsDirty = false;
   }
 
   function carve(x0, y0, w, h) {
@@ -266,103 +267,48 @@
       // le mensole di luce non si scavano
       for (let i = x0; i < x0 + w; i++) if (i >= 0 && i < W && mask[j * W + i] !== 3) mask[j * W + i] = 0;
     }
-    tctx.clearRect(x0, y0, w, h);
+    touchTerrain(x0, y0, w, h);
   }
 
   function fillBrick(x0, y, w) {
     if (y < 0 || y >= H) return;
-    tctx.fillStyle = `rgb(${BRICK[0]}, ${BRICK[1]}, ${BRICK[2]})`;
     for (let i = x0; i < x0 + w; i++) {
       if (i < 0 || i >= W || mask[y * W + i]) continue;
       mask[y * W + i] = 2;
-      tctx.fillRect(i, y, 1, 1);
     }
+    touchTerrain(x0, y, w, 1);
   }
 
   // ---------- Sfondo ----------
-  function rng(seed) {
-    let a = seed >>> 0;
-    return () => {
-      a = (a + 0x6D2B79F5) >>> 0;
-      let t = a;
-      t = Math.imul(t ^ (t >>> 15), t | 1);
-      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
+  // Riempie tutto lo schermo di gioco: niente bande nere sopra e sotto il campo
+  function buildBackground() {
+    if (!state || !rock) return;
+    bgCanvas.width = canvas.width;
+    bgCanvas.height = canvas.height;
+    const k = view.scale;
+    const x0 = -view.ox / k, y0 = -view.oy / k;
+    bctx.setTransform(k, 0, 0, k, view.ox, view.oy);
+    Art.scene(bctx, state.level.world, x0, y0, W - x0, H - y0, H, state.index * 7919 + 17);
+    Art.outside(bctx, rock, origMask, x0, y0, W - x0, H - y0);
   }
 
-  function buildBackground(seed) {
-    const rand = rng(seed);
-    const g = bctx.createLinearGradient(0, 0, 0, H);
-    g.addColorStop(0, THEME.sky[0]);
-    g.addColorStop(0.55, THEME.sky[1]);
-    g.addColorStop(1, THEME.sky[2]);
-    bctx.fillStyle = g;
-    bctx.fillRect(0, 0, W, H);
-
-    // lucciole lontane
-    for (let i = 0; i < 40; i++) {
-      bctx.fillStyle = `rgba(159, 246, 250, ${0.15 + rand() * 0.35})`;
-      bctx.fillRect(rand() * W, rand() * H * 0.7, 1, 1);
-    }
-
-    // funghi giganti sullo sfondo
-    for (let i = 0; i < 6; i++) {
-      const x = 30 + rand() * (W - 60);
-      const capR = 34 + rand() * 40;
-      const top = 40 + rand() * 90;
-      const stemW = 8 + rand() * 10;
-      const lean = (rand() - 0.5) * 30;
-      bctx.fillStyle = THEME.far;
-      bctx.beginPath();
-      bctx.moveTo(x - stemW / 2, H);
-      bctx.quadraticCurveTo(x - stemW / 2 + lean, (top + H) / 2, x - stemW / 3 + lean, top);
-      bctx.lineTo(x + stemW / 3 + lean, top);
-      bctx.quadraticCurveTo(x + stemW / 2 + lean, (top + H) / 2, x + stemW / 2, H);
-      bctx.closePath();
-      bctx.fill();
-      bctx.beginPath();
-      bctx.moveTo(x + lean - capR, top + 4);
-      bctx.quadraticCurveTo(x + lean, top - capR * 0.9, x + lean + capR, top + 4);
-      bctx.closePath();
-      bctx.fill();
-      bctx.fillStyle = THEME.farGlow;
-      for (let s = 0; s < 6; s++) {
-        const a = rand() * Math.PI;
-        bctx.beginPath();
-        bctx.arc(x + lean - Math.cos(a) * capR * 0.6, top - Math.sin(a) * capR * 0.35, 1.5 + rand() * 2.5, 0, Math.PI * 2);
-        bctx.fill();
-      }
-    }
-
-    // radici che pendono dall'alto
-    bctx.strokeStyle = THEME.near;
-    bctx.lineCap = 'round';
-    for (let i = 0; i < 9; i++) {
-      const x = rand() * W;
-      const len = 25 + rand() * 60;
-      bctx.lineWidth = 2 + rand() * 4;
-      bctx.beginPath();
-      bctx.moveTo(x, 0);
-      bctx.bezierCurveTo(x + (rand() - 0.5) * 30, len * 0.4, x + (rand() - 0.5) * 30, len * 0.7, x + (rand() - 0.5) * 20, len);
-      bctx.stroke();
-    }
-
+  function buildAmbient() {
     ambient = [];
     for (let i = 0; i < 28; i++) {
-      ambient.push({ x: rand() * W, y: rand() * H, r: 0.6 + rand() * 1.1, v: 0.05 + rand() * 0.12, ph: rand() * Math.PI * 2 });
+      ambient.push({ x: Math.random() * W, y: Math.random() * H, r: 0.6 + Math.random() * 1.1, v: 0.05 + Math.random() * 0.12, ph: Math.random() * Math.PI * 2 });
     }
   }
 
   function drawAmbient(now) {
+    const glow = Art.THEMES[state.level.world].glow;
     for (const s of ambient) {
       const y = ((s.y - now * s.v * 0.03) % H + H) % H;
       const x = s.x + Math.sin(now * 0.0006 + s.ph) * 6;
       const a = 0.25 + 0.35 * (0.5 + 0.5 * Math.sin(now * 0.002 + s.ph));
-      ctx.fillStyle = `rgba(184, 255, 249, ${a})`;
-      ctx.beginPath();
-      ctx.arc(x, y, s.r, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.fillStyle = Art.rgba(glow, a * 0.25);
+      ctx.beginPath(); ctx.arc(x, y, s.r * 2.6, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = Art.rgba(glow, a);
+      ctx.beginPath(); ctx.arc(x, y, s.r, 0, Math.PI * 2); ctx.fill();
     }
   }
 
@@ -383,8 +329,14 @@
   function loadLevel(index) {
     const level = LEVELS[index];
     buildMask(level);
-    paintTerrain();
-    buildBackground(index * 7919 + 17);
+    origMask = mask.slice();
+    rock = Art.rockTexture(level.world, W, H, index * 7919 + 17);
+    plantList = Art.plants(level.world, mask, W, H, index * 7919 + 17, [level.exit.x].concat((level.bulbs || []).map((b) => b.x)));
+    paintTerrain(true);
+    buildAmbient();
+    let room = 0;
+    while (room < 53 && level.exit.y - 1 - room > 0 && !mask[(level.exit.y - 1 - room) * W + level.exit.x]) room++;
+    exitScale = Math.max(0.6, Math.min(1, room / 53));
     if (window.NailcapAudio) window.NailcapAudio.setTheme('w' + level.world);
     progress.last = index;
     saveLocal();
@@ -410,6 +362,7 @@
       keyframes: [],
       maxTick: 0
     };
+    buildBackground();
     revealed = level.dark ? new Uint8Array(Math.ceil(W / REVEAL_CELL) * Math.ceil(H / REVEAL_CELL)) : null;
     updateLights();
     saveKeyframe();
@@ -451,7 +404,6 @@
     let kf = s.keyframes[0];
     for (const k of s.keyframes) if (k.tick <= target && k.tick >= kf.tick) kf = k;
     mask = kf.mask.slice();
-    paintTerrain();
     s.caps = kf.caps.map((c) => Object.assign({}, c));
     s.spores = kf.spores.map((p) => Object.assign({}, p));
     s.bulbs = kf.bulbs.map((b) => Object.assign({}, b));
@@ -469,6 +421,7 @@
     s.silent = true;
     while (s.tick < target && !s.over) step();
     s.silent = false;
+    paintTerrain();
     sfx('rewind');
     renderRoles();
     if (s.over) showResult(s.saved >= s.level.goal);
@@ -1014,93 +967,21 @@
     view.scale = Math.min(canvas.width / W, canvas.height / H);
     view.ox = (canvas.width - W * view.scale) / 2;
     view.oy = (canvas.height - H * view.scale) / 2;
+    buildBackground();
   }
   window.addEventListener('resize', resize);
 
-  function roundRect(x, y, w, h, r) {
-    ctx.beginPath();
-    ctx.moveTo(x + r, y);
-    ctx.arcTo(x + w, y, x + w, y + h, r);
-    ctx.arcTo(x + w, y + h, x, y + h, r);
-    ctx.arcTo(x, y + h, x, y, r);
-    ctx.arcTo(x, y, x + w, y, r);
-    ctx.closePath();
-  }
-
-  // Ingresso: un baccello di spore appeso a un gambo, i Nailcap cadono dal fondo
+  // Ingresso: il baccello è appeso al soffitto o, se è libero, al bordo alto dello schermo
   function drawEntrance(e, tick) {
-    const cx = e.x, cy = e.y - 24;
+    const cy = e.y - 24;
     let top = cy - 14;
-    while (top > 0 && !solid(cx, top - 1)) top--;
-    ctx.strokeStyle = '#2E2550';
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.moveTo(cx, top);
-    ctx.quadraticCurveTo(cx + 5, (top + cy) / 2, cx, cy - 12);
-    ctx.stroke();
-    ctx.fillStyle = '#3A2A66';
-    ctx.beginPath();
-    ctx.ellipse(cx, cy, 15, 13, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#5A44A0';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(cx - 8, cy - 8); ctx.quadraticCurveTo(cx - 12, cy, cx - 7, cy + 8);
-    ctx.moveTo(cx + 8, cy - 8); ctx.quadraticCurveTo(cx + 12, cy, cx + 7, cy + 8);
-    ctx.stroke();
-    const glow = 0.55 + 0.45 * Math.sin(tick / 20);
-    ctx.fillStyle = '#06090D';
-    ctx.beginPath();
-    ctx.ellipse(cx, cy + 11, 7, 3, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = `rgba(61, 232, 240, ${glow})`;
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
+    while (top > 0 && !solid(e.x, top - 1)) top--;
+    Art.entrance(ctx, e.x, cy, top > 0 ? top : -view.oy / view.scale, tick);
   }
 
-  function drawExit(x, y, tick) {
-    ctx.beginPath();
-    ctx.moveTo(x - 14, y + 1);
-    ctx.lineTo(x - 14, y - 18);
-    ctx.quadraticCurveTo(x, y - 42, x + 14, y - 18);
-    ctx.lineTo(x + 14, y + 1);
-    ctx.fillStyle = 'rgba(61, 232, 240, 0.14)';
-    ctx.fill();
-    ctx.strokeStyle = '#3DE8F0';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    // cerchio delle fate: funghetti luminosi attorno all'uscita
-    const glow = 0.5 + 0.5 * Math.sin(tick / 15);
-    for (const [dx, s] of [[-20, 1], [-25, 0.7], [20, 1], [25, 0.7]]) {
-      const fx = x + dx;
-      ctx.fillStyle = '#CFC6EE';
-      ctx.fillRect(fx - 0.7 * s, y - 4 * s, 1.4 * s, 4 * s);
-      ctx.fillStyle = `rgba(61, 232, 240, ${0.55 + glow * 0.45})`;
-      ctx.beginPath();
-      ctx.moveTo(fx - 3 * s, y - 3.5 * s);
-      ctx.quadraticCurveTo(fx, y - 9 * s, fx + 3 * s, y - 3.5 * s);
-      ctx.closePath();
-      ctx.fill();
-    }
-  }
-
-  function drawSprout(c, now) {
-    const g = Math.min(1, c.t / SPROUT_GROW);
-    const x = c.x, y = c.y;
-    const squash = c.bounce !== undefined && state.tick - c.bounce < 10 ? 1 - (state.tick - c.bounce) / 10 : 0;
-    const h = (4 + 6 * g) * (1 - 0.35 * squash);
-    const w = (5 + 8 * g) * (1 + 0.25 * squash);
-    ctx.fillStyle = STEM;
-    ctx.fillRect(x - 2, y - h, 4, h);
-    ctx.fillStyle = SPROUT_COLOR;
-    ctx.beginPath();
-    ctx.moveTo(x - w, y - h + 1);
-    ctx.quadraticCurveTo(x, y - h - 9 * g, x + w, y - h + 1);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
-    ctx.beginPath(); ctx.arc(x - w * 0.4, y - h - 2 * g, 1.3, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.arc(x + w * 0.35, y - h - 3 * g, 1, 0, Math.PI * 2); ctx.fill();
+  function drawSprout(c) {
+    const squash = c.bounce !== undefined && state.tick - c.bounce < 10 && state.tick >= c.bounce ? 1 - (state.tick - c.bounce) / 10 : 0;
+    Art.sprout(ctx, c.x, c.y + 1, Math.min(1, c.t / SPROUT_GROW), squash);
   }
 
   function drawLinks(now) {
@@ -1110,109 +991,46 @@
       if (a.link % 2) continue;
       const b = partnerOf(a);
       if (!b) continue;
-      ctx.strokeStyle = 'rgba(91, 140, 255, 0.55)';
-      ctx.lineWidth = 1.2;
+      const wire = (col, w) => {
+        ctx.strokeStyle = col;
+        ctx.lineWidth = w;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y + 2);
+        ctx.bezierCurveTo(a.x, a.y + 40, b.x, b.y + 40, b.x, b.y + 2);
+        ctx.stroke();
+      };
+      wire('rgba(91, 140, 255, 0.28)', 4);
       ctx.setLineDash([4, 3]);
       ctx.lineDashOffset = -now / 40;
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y + 2);
-      ctx.bezierCurveTo(a.x, a.y + 40, b.x, b.y + 40, b.x, b.y + 2);
-      ctx.stroke();
+      wire('rgba(170, 198, 255, 0.95)', 1.3);
       ctx.setLineDash([]);
       ctx.lineDashOffset = 0;
     }
     for (const n of nodes) {
-      const paired = !!partnerOf(n);
-      const pulse = 0.5 + 0.5 * Math.sin(now / 160 + n.link);
-      ctx.strokeStyle = paired ? `rgba(91, 140, 255, ${0.4 + 0.5 * pulse})` : 'rgba(91, 140, 255, 0.35)';
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.ellipse(n.x, n.y - 1, 9 + 2 * pulse, 3, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.fillStyle = STEM;
-      ctx.fillRect(n.x - 2, n.y - 6, 4, 6);
-      ctx.fillStyle = LINK_COLOR;
-      ctx.beginPath();
-      ctx.moveTo(n.x - 6, n.y - 5);
-      ctx.quadraticCurveTo(n.x, n.y - 15, n.x + 6, n.y - 5);
-      ctx.closePath();
-      ctx.fill();
+      Art.link(ctx, n.x, n.y + 1, 0.5 + 0.5 * Math.sin(now / 160 + n.link), !!partnerOf(n));
       // numero della coppia, così si capisce chi è collegato a chi
-      ctx.fillStyle = '#E6F1F5';
-      ctx.font = '600 7px "Exo 2", sans-serif';
+      ctx.font = '700 8px "Exo 2", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(String((n.link >> 1) + 1), n.x, n.y - 17);
+      ctx.strokeStyle = '#0A0716';
+      ctx.lineWidth = 2.4;
+      ctx.lineJoin = 'round';
+      const label = String((n.link >> 1) + 1);
+      ctx.strokeText(label, n.x, n.y - 18);
+      ctx.fillStyle = '#E6F1F5';
+      ctx.fillText(label, n.x, n.y - 18);
     }
   }
 
-  function drawCap(c) {
-    const x = c.x, y = c.y;
-    const gliding = c.parasol && c.mode === 'fall' && c.fall > 12;
-    let capColor = BASE_CAP;
-    if (ROLE_DEFS[c.mode]) capColor = ROLE_DEFS[c.mode].color;
-    else if (c.mode === 'climb') capColor = ROLE_DEFS.clinger.color;
-    else if (gliding) capColor = ROLE_DEFS.parasol.color;
-    else if (c.glow) capColor = GLOW_COLOR;
-
-    if (c.glow) {
-      const g = ctx.createRadialGradient(x, y - 8, 1, x, y - 8, 14);
-      g.addColorStop(0, 'rgba(255, 230, 109, 0.45)');
-      g.addColorStop(1, 'rgba(255, 230, 109, 0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(x - 14, y - 22, 28, 28);
-    }
-
-    if (c.mode === 'stump') {
-      ctx.strokeStyle = ROLE_DEFS.stump.color;
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.moveTo(x - 6, y - 5); ctx.lineTo(x + 6, y - 5);
-      ctx.stroke();
-    }
-    if (gliding) {
-      ctx.strokeStyle = STEM;
-      ctx.lineWidth = 0.6;
-      ctx.beginPath();
-      ctx.moveTo(x, y - 9); ctx.lineTo(x, y - 14);
-      ctx.stroke();
-    }
-
-    ctx.fillStyle = STEM;
-    roundRect(x - 2, y - 8, 4, 8, 1.5);
-    ctx.fill();
-
-    // radici-ventosa del Clinger
-    if (c.clinger) {
-      ctx.fillStyle = ROLE_DEFS.clinger.color;
-      ctx.fillRect(x - 2.6, y - 1, 1.6, 1.2);
-      ctx.fillRect(x + 1, y - 1, 1.6, 1.2);
-    }
-
-    ctx.fillStyle = capColor;
-    ctx.beginPath();
-    if (gliding) {
-      ctx.moveTo(x - 9, y - 13);
-      ctx.quadraticCurveTo(x, y - 25, x + 9, y - 13);
-    } else {
-      // il Puff si gonfia prima di scoppiare
-      const k = c.mode === 'puff' ? 1 + (c.t / PUFF_FUSE) * 0.9 + (c.t % 8 < 4 ? 0.06 : 0) : 1;
-      ctx.moveTo(x - 5 * k, y - 7);
-      ctx.quadraticCurveTo(x + (c.mode === 'ram' ? c.dir * 2 : 0), y - 7 - 11 * k, x + 5 * k, y - 7);
-    }
-    ctx.closePath();
-    ctx.fill();
-
-    if (c.parasol && !gliding) {
-      ctx.fillStyle = ROLE_DEFS.parasol.color;
-      ctx.beginPath();
-      ctx.arc(x, y - 11, 1.4, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    ctx.fillStyle = '#111';
-    const ox = c.mode === 'stump' ? 0 : c.dir * 0.6;
-    ctx.fillRect(x - 1.3 + ox, y - 5.5, 0.9, 1.3);
-    ctx.fillRect(x + 0.6 + ox, y - 5.5, 0.9, 1.3);
+  const capPose = {};
+  function drawCap(c, i) {
+    const o = capPose;
+    o.x = c.x; o.y = c.y + 1; o.dir = c.dir; o.id = i;
+    o.t = state.tick + i * 13;
+    o.walk = c.x / 9;             // il passo segue la strada fatta: i piedi non scivolano
+    o.glow = c.glow; o.parasol = c.parasol; o.clinger = c.clinger;
+    o.prog = c.mode === 'puff' ? c.t / PUFF_FUSE : undefined;
+    o.kind = c.mode === 'fall' && c.parasol && c.fall > 12 ? 'glide' : c.mode;
+    Art.cap(ctx, o);
   }
 
   function drawSpore(p, now) {
@@ -1221,21 +1039,33 @@
       const g = p.root / GERMINATE;
       const x = Math.round(p.x), y = Math.round(p.y);
       ctx.fillStyle = STEM;
-      ctx.fillRect(x - 0.8, y + 1 - 7 * g, 1.6, 7 * g);
+      ctx.fillRect(x - 0.9 - 0.6 * g, y + 1 - 7 * g, 1.8 + 1.2 * g, 7 * g);
+      ctx.fillStyle = 'rgba(255, 122, 198, 0.25)';
+      ctx.beginPath(); ctx.arc(x, y + 1 - 8 * g, 4 + 5 * g, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = SPORE_COLOR;
       ctx.beginPath();
-      ctx.arc(x, y + 1 - 7 * g, 1.5 + 2 * g, Math.PI, 0);
+      ctx.ellipse(x, y + 1 - 7 * g, 1.8 + 3.6 * g, 1.8 + 5 * g, 0, Math.PI, 0);
       ctx.fill();
       return;
     }
     const pulse = 0.6 + 0.4 * Math.sin(now / 90 + p.x);
     ctx.fillStyle = `rgba(255, 122, 198, ${0.25 * pulse})`;
     ctx.beginPath();
-    ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
+    ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
     ctx.fill();
+    // ciuffo da soffione attorno al seme
+    ctx.strokeStyle = '#FFD1EA';
+    ctx.lineWidth = 0.6;
+    ctx.beginPath();
+    for (let k = 0; k < 7; k++) {
+      const a = Math.PI * (1.12 + k * 0.127);
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x + Math.cos(a) * 6, p.y + Math.sin(a) * 6);
+    }
+    ctx.stroke();
     ctx.fillStyle = SPORE_COLOR;
     ctx.beginPath();
-    ctx.arc(p.x, p.y, 2, 0, Math.PI * 2);
+    ctx.arc(p.x, p.y + 0.5, 2.3, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = 'rgba(255, 122, 198, 0.35)';
     ctx.lineWidth = 0.8;
@@ -1252,12 +1082,26 @@
       const lit = shelfLit[i + 1];
       if (lit) {
         const a = 0.75 + 0.2 * Math.sin(now / 200 + i);
-        ctx.fillStyle = `rgba(159, 246, 250, ${a})`;
+        const g = ctx.createLinearGradient(0, r[1] - 9, 0, r[1] + r[3] + 12);
+        g.addColorStop(0, 'rgba(159, 246, 250, 0)');
+        g.addColorStop(0.45, 'rgba(159, 246, 250, 0.34)');
+        g.addColorStop(1, 'rgba(159, 246, 250, 0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(r[0], r[1] - 9, r[2], r[3] + 21);
+        ctx.fillStyle = `rgba(108, 214, 228, ${a})`;
         ctx.fillRect(r[0], r[1], r[2], r[3]);
-        ctx.fillStyle = 'rgba(159, 246, 250, 0.18)';
-        ctx.fillRect(r[0], r[1] - 3, r[2], 3);
+        ctx.fillStyle = '#F1FFFF';
+        ctx.fillRect(r[0], r[1], r[2], 1.2);
+        // sfaccettature di cristallo
+        ctx.strokeStyle = 'rgba(14, 74, 96, 0.55)';
+        ctx.lineWidth = 0.7;
+        ctx.beginPath();
+        for (let x = r[0] + 7; x < r[0] + r[2]; x += 9) { ctx.moveTo(x, r[1] + 1.2); ctx.lineTo(x - 3, r[1] + r[3]); }
+        ctx.stroke();
       } else {
-        ctx.strokeStyle = 'rgba(159, 246, 250, 0.28)';
+        ctx.fillStyle = 'rgba(159, 246, 250, 0.07)';
+        ctx.fillRect(r[0], r[1], r[2], r[3]);
+        ctx.strokeStyle = 'rgba(159, 246, 250, 0.42)';
         ctx.lineWidth = 0.8;
         ctx.setLineDash([3, 3]);
         ctx.strokeRect(r[0] + 0.5, r[1] + 0.5, r[2] - 1, r[3] - 1);
@@ -1272,20 +1116,13 @@
       const on = b.t > 0;
       const fade = on ? Math.min(1, b.t / 120) : 0;
       const blink = on && b.t < 120 && Math.floor(now / 120) % 2 === 0 ? 0.4 : 1;
-      ctx.fillStyle = '#CFC6EE';
-      ctx.fillRect(b.x - 1.5, b.y - 9, 3, 9);
-      ctx.fillStyle = on ? `rgba(255, 230, 109, ${(0.5 + 0.5 * fade) * blink})` : '#3A3558';
-      ctx.beginPath();
-      ctx.moveTo(b.x - 8, b.y - 8);
-      ctx.quadraticCurveTo(b.x, b.y - 24, b.x + 8, b.y - 8);
-      ctx.closePath();
-      ctx.fill();
+      Art.bulb(ctx, b.x, b.y, on, (0.5 + 0.5 * fade) * blink);
       if (on) {
         // anello che si consuma: quanto resta acceso
         ctx.strokeStyle = 'rgba(255, 230, 109, 0.7)';
         ctx.lineWidth = 1.2;
         ctx.beginPath();
-        ctx.arc(b.x, b.y - 13, 12, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (b.t / BULB_TIME));
+        ctx.arc(b.x, b.y - 13, 15, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (b.t / BULB_TIME));
         ctx.stroke();
       }
     }
@@ -1320,10 +1157,14 @@
     dctx.fillStyle = 'rgba(3, 4, 12, 0.97)';
     dctx.fillRect(0, 0, W, H);
     dctx.globalCompositeOperation = 'destination-out';
-    dctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
-    for (let i = 0; i < revealed.length; i++) {
-      if (revealed[i]) dctx.fillRect((i % cols) * REVEAL_CELL, Math.floor(i / cols) * REVEAL_CELL, REVEAL_CELL, REVEAL_CELL);
-    }
+    // la memoria delle zone viste è una griglia: ingrandita con sfumatura non si vedono i quadretti
+    const rows = Math.ceil(H / REVEAL_CELL);
+    if (seenCanvas.width !== cols || seenCanvas.height !== rows) { seenCanvas.width = cols; seenCanvas.height = rows; }
+    sctx.clearRect(0, 0, cols, rows);
+    sctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+    for (let i = 0; i < revealed.length; i++) if (revealed[i]) sctx.fillRect(i % cols, Math.floor(i / cols), 1, 1);
+    dctx.imageSmoothingEnabled = true;
+    dctx.drawImage(seenCanvas, 0, 0, cols * REVEAL_CELL, rows * REVEAL_CELL);
     for (const [lx, ly, lr] of lights) {
       const g = dctx.createRadialGradient(lx, ly, lr * 0.25, lx, ly, lr);
       g.addColorStop(0, 'rgba(0, 0, 0, 1)');
@@ -1334,6 +1175,11 @@
     dctx.globalCompositeOperation = 'source-over';
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(darkCanvas, 0, 0);
+    // stesso buio anche fuori dal campo
+    const mx = view.ox / view.scale, my = view.oy / view.scale;
+    ctx.fillStyle = 'rgba(3, 4, 12, 0.97)';
+    if (my > 0) { ctx.fillRect(-mx, -my, W + 2 * mx, my + 0.6); ctx.fillRect(-mx, H - 0.6, W + 2 * mx, my + 0.6); }
+    if (mx > 0) { ctx.fillRect(-mx, 0, mx + 0.6, H); ctx.fillRect(W - 0.6, 0, mx + 0.6, H); }
 
     // riflesso caldo attorno a Glow e lampade accese
     ctx.globalCompositeOperation = 'lighter';
@@ -1359,14 +1205,15 @@
     if (!paused) windOff += w * dt * 0.09;
     const a = Math.min(0.45, 0.12 + Math.abs(w) * 0.35);
     ctx.strokeStyle = `rgba(159, 246, 250, ${a})`;
-    ctx.lineWidth = 0.8;
-    const len = 6 + Math.abs(w) * 22;
+    ctx.lineWidth = 1.1;
+    ctx.lineCap = 'round';
+    const len = 10 + Math.abs(w) * 30;
     for (let i = 0; i < 14; i++) {
       const y = 20 + ((i * 97) % 220);
       const x = ((i * 173 + windOff) % (W + 60) + W + 60) % (W + 60) - 30;
       ctx.beginPath();
       ctx.moveTo(x, y);
-      ctx.lineTo(x - Math.sign(w || 1) * len, y);
+      ctx.quadraticCurveTo(x - Math.sign(w || 1) * len * 0.5, y - 2.5, x - Math.sign(w || 1) * len, y + 1.5);
       ctx.stroke();
     }
   }
@@ -1376,22 +1223,24 @@
     ctx.fillStyle = '#06090D';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     if (!state) return;
+    ctx.drawImage(bgCanvas, 0, 0);
     ctx.setTransform(view.scale, 0, 0, view.scale, view.ox, view.oy);
     const now = performance.now();
     ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(bgCanvas, 0, 0);
     drawAmbient(now);
     drawWind(windAt(state.level, state.tick), now);
     drawEntrance(state.level.entrance, now / 16);
-    drawExit(state.level.exit.x, state.level.exit.y, now / 16);
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(terrainCanvas, 0, 0);
+    Art.exit(ctx, state.level.exit.x, state.level.exit.y, now / 16, exitScale);
+    if (plantsDirty) paintPlants();
+    ctx.drawImage(plantCanvas, 0, 0, W, H);
+    ctx.drawImage(terrainCanvas, 0, 0, W, H);
     if (state.bulbs.length) drawBulbs(now);
     drawLinks(now);
-    for (const c of state.caps) {
+    for (let i = 0; i < state.caps.length; i++) {
+      const c = state.caps[i];
       if (c.dead || c.saved || c.mode === 'link') continue;
-      if (c.mode === 'sprout') drawSprout(c, now);
-      else drawCap(c);
+      if (c.mode === 'sprout') drawSprout(c);
+      else drawCap(c, i);
     }
     for (const p of state.spores) drawSpore(p, now);
     if (state.bloomAt && !state.over) {
@@ -1410,7 +1259,7 @@
     for (const p of state.particles) {
       ctx.globalAlpha = Math.max(0, Math.min(1, p.life / 30));
       ctx.fillStyle = p.color;
-      ctx.fillRect(p.x - 0.8, p.y - 0.8, 1.6, 1.6);
+      ctx.beginPath(); ctx.arc(p.x, p.y, 1.2, 0, Math.PI * 2); ctx.fill();
     }
     ctx.globalAlpha = 1;
     if (state.level.dark) drawDarkness();
@@ -1426,12 +1275,17 @@
       ctx.setLineDash([]);
     }
     if (paused && state.started && !state.over) {
+      const mx = view.ox / view.scale, my = view.oy / view.scale;
       ctx.fillStyle = 'rgba(11, 17, 24, 0.35)';
-      ctx.fillRect(0, 0, W, H);
-      ctx.fillStyle = '#E6F1F5';
+      ctx.fillRect(-mx, -my, W + 2 * mx, H + 2 * my);
       ctx.font = '600 13px "Exo 2", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('In pausa · assegna i ruoli o trascina la timeline', W / 2, 22);
+      const msg = 'In pausa · assegna i ruoli o trascina la timeline';
+      const tw = ctx.measureText(msg).width + 22;
+      ctx.fillStyle = 'rgba(11, 17, 24, 0.82)';
+      ctx.beginPath(); ctx.roundRect ? ctx.roundRect(W / 2 - tw / 2, 6, tw, 23, 11) : ctx.rect(W / 2 - tw / 2, 6, tw, 23); ctx.fill();
+      ctx.fillStyle = '#E6F1F5';
+      ctx.fillText(msg, W / 2, 22);
     }
   }
 
@@ -1517,12 +1371,6 @@
     seek(Math.min(v, state.maxTick));
   });
 
-  function roleIcon(color) {
-    return '<svg width="24" height="20" viewBox="0 0 28 24" aria-hidden="true">' +
-      '<rect x="11" y="10" width="6" height="12" rx="2" fill="' + STEM + '"/>' +
-      '<path d="M4 12 Q14 -4 24 12 Z" fill="' + color + '"/></svg>';
-  }
-
   function renderRoles() {
     const list = $('role-list');
     list.innerHTML = '';
@@ -1534,7 +1382,9 @@
       b.className = 'role' + (id === selectedRole ? ' selected' : '') + (n <= 0 ? ' empty' : '');
       b.setAttribute('aria-label', def.name + ', ' + n + ' disponibili. ' + def.desc);
       b.setAttribute('aria-pressed', id === selectedRole ? 'true' : 'false');
-      b.innerHTML = roleIcon(def.color) + '<span class="name">' + def.name + '</span><span class="count">' + n + '</span>';
+      b.innerHTML = '<span class="name">' + def.name + '</span><span class="count">' + n + '</span>';
+      b.prepend(Art.icon(id, 40));
+      b.style.setProperty('--role', def.color);
       b.addEventListener('click', () => {
         selectedRole = id;
         sfx('select');
@@ -1788,7 +1638,7 @@
 
   // Scena animata: una parata di Nailcap con qualche ruolo in azione
   function resizeTitle() {
-    const r = titleEl.getBoundingClientRect();
+    const r = titleEl.hidden ? { width: window.innerWidth, height: window.innerHeight } : titleEl.getBoundingClientRect();
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     tScene.w = Math.max(1, r.width);
     tScene.h = Math.max(1, r.height);
@@ -1796,69 +1646,61 @@
     tCanvas.width = Math.round(tScene.w * dpr);
     tCanvas.height = Math.round(tScene.h * dpr);
     buildTitleScene();
+    if (portraitQuery.matches) drawRotate();
   }
-  window.addEventListener('resize', () => { if (!titleEl.hidden) resizeTitle(); });
+
+  // Avviso "ruota il telefono": lo stesso sottobosco, con qualche Nailcap in attesa
+  function drawRotate() {
+    const cv = $('rotate-canvas');
+    cv.width = tCanvas.width;
+    cv.height = tCanvas.height;
+    const c = cv.getContext('2d');
+    c.drawImage(tScene.bg, 0, 0);
+    c.fillStyle = 'rgba(8, 9, 24, 0.45)';
+    c.fillRect(0, 0, cv.width, cv.height);
+    c.setTransform(tScene.dpr, 0, 0, tScene.dpr, 0, 0);
+    ['walk', 'rooter', 'walk', 'ram', 'stretch', 'clinger'].forEach((kind, i, all) => {
+      Art.cap(c, { x: tScene.w * (i + 0.5) / all.length, y: tScene.ground + 1, s: 2.4, dir: i % 2 ? -1 : 1, t: 20 + i * 9, walk: 0.1, glow: i === 2, kind });
+    });
+  }
+  window.addEventListener('resize', () => { if (!titleEl.hidden || portraitQuery.matches) resizeTitle(); });
 
   function buildTitleScene() {
     const { w, h, dpr } = tScene;
-    const rand = rng(4242);
+    const rand = Art.rng(4242);
     const bg = document.createElement('canvas');
     bg.width = tCanvas.width;
     bg.height = tCanvas.height;
     const b = bg.getContext('2d');
-    b.scale(dpr, dpr);
-    const grad = b.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, THEME.sky[0]);
-    grad.addColorStop(0.6, THEME.sky[1]);
-    grad.addColorStop(1, THEME.sky[2]);
-    b.fillStyle = grad;
-    b.fillRect(0, 0, w, h);
-    for (let i = 0; i < 70; i++) {
-      b.fillStyle = `rgba(159, 246, 250, ${0.1 + rand() * 0.35})`;
-      b.fillRect(rand() * w, rand() * h * 0.75, 1.2, 1.2);
-    }
+    // stesso sottobosco del mondo 1, con una striscia di terreno vero in basso
     const ground = h - Math.max(32, h * 0.08);
-    const n = Math.max(4, Math.round(w / 170));
-    for (let i = 0; i < n; i++) {
-      const x = (i + 0.5) * (w / n) + (rand() - 0.5) * 60;
-      const capR = h * (0.12 + rand() * 0.14);
-      const top = h * (0.18 + rand() * 0.32);
-      const sw = 10 + rand() * 14;
-      b.fillStyle = THEME.far;
-      b.beginPath();
-      b.moveTo(x - sw / 2, ground);
-      b.quadraticCurveTo(x - sw / 2, (top + ground) / 2, x - sw / 3, top);
-      b.lineTo(x + sw / 3, top);
-      b.quadraticCurveTo(x + sw / 2, (top + ground) / 2, x + sw / 2, ground);
-      b.closePath();
-      b.fill();
-      b.beginPath();
-      b.moveTo(x - capR, top + 6);
-      b.quadraticCurveTo(x, top - capR * 0.95, x + capR, top + 6);
-      b.closePath();
-      b.fill();
-      b.fillStyle = THEME.farGlow;
-      for (let k = 0; k < 7; k++) {
-        const a = rand() * Math.PI;
-        b.beginPath();
-        b.arc(x - Math.cos(a) * capR * 0.6, top - Math.sin(a) * capR * 0.38, 2 + rand() * 3.5, 0, Math.PI * 2);
-        b.fill();
-      }
-    }
-    // terreno con il bordo luminoso
-    b.fillStyle = '#211C3A';
-    b.fillRect(0, ground, w, h - ground);
-    b.fillStyle = '#3DE8F0';
-    b.fillRect(0, ground, w, 2);
-    b.fillStyle = 'rgba(61, 232, 240, 0.25)';
-    b.fillRect(0, ground + 2, w, 2);
+    const k = Math.max(h / 330, 1);
+    const TW = Math.ceil(w / k), TH = Math.ceil((h - ground) / k) + 10;
+    b.setTransform(dpr * k, 0, 0, dpr * k, 0, dpr * (ground - H * k));
+    Art.scene(b, 1, 0, H - ground / k, TW, H + TH, H, 4242);
+    b.translate(0, H);
+    const m = new Uint8Array(TW * TH);
+    m.fill(1, TW * 10);
+    const tc = document.createElement('canvas');
+    tc.width = TW * Art.TS;
+    tc.height = TH * Art.TS;
+    const tcx = tc.getContext('2d');
+    Art.terrain(tcx, Art.rockTexture(1, TW, TH, 4242), m, m, 0, 0, TW, TH);
+    b.translate(0, -10);
+    Art.drawPlants(b, 1, Art.plants(1, m, TW, TH, 4242, []), m, TW);
+    b.drawImage(tc, 0, 0, TW, TH);
+    const dark = b.createLinearGradient(0, 14, 0, TH);   // le scritte in basso restano leggibili
+    dark.addColorStop(0, 'rgba(6, 6, 18, 0)');
+    dark.addColorStop(0.5, 'rgba(6, 6, 18, 0.82)');
+    b.fillStyle = dark;
+    b.fillRect(0, 14, TW, TH);
     tScene.bg = bg;
     tScene.ground = ground;
 
     // la parata: Nailcap a distanze diverse, qualcuno con un ruolo
-    const kinds = ['base', 'base', 'glow', 'base', 'clinger', 'base', 'base', 'glow', 'base', 'ram'];
+    const kinds = ['base', 'stretch', 'glow', 'base', 'clinger', 'base', 'rooter', 'base', 'glow', 'base', 'ram', 'base', 'puff'];
     tScene.walkers = [];
-    const count = Math.max(6, Math.round(w / 64));
+    const count = Math.max(6, Math.round(w / 76));
     for (let i = 0; i < count; i++) {
       tScene.walkers.push({ x: (i / count) * (w + 120) - 60, kind: kinds[i % kinds.length], ph: rand() * 6 });
     }
@@ -1868,36 +1710,13 @@
   }
 
   function drawTitleCap(x, y, s, kind, t) {
-    const c = tctx2;
-    const bob = Math.abs(Math.sin(t * 6)) * 1.2 * s;
-    c.save();
-    c.translate(x, y - bob);
-    c.scale(s, s);
-    const color = kind === 'glow' ? GLOW_COLOR : kind === 'clinger' ? ROLE_DEFS.clinger.color : kind === 'ram' ? ROLE_DEFS.ram.color : kind === 'parasol' ? ROLE_DEFS.parasol.color : BASE_CAP;
-    if (kind === 'glow') {
-      const g = c.createRadialGradient(0, -8, 1, 0, -8, 18);
-      g.addColorStop(0, 'rgba(255, 230, 109, 0.5)');
-      g.addColorStop(1, 'rgba(255, 230, 109, 0)');
-      c.fillStyle = g;
-      c.fillRect(-18, -26, 36, 36);
-    }
-    c.fillStyle = STEM;
-    c.beginPath();
-    c.moveTo(-2, 0); c.lineTo(-2, -7); c.quadraticCurveTo(-2, -8, -1, -8); c.lineTo(1, -8); c.quadraticCurveTo(2, -8, 2, -7); c.lineTo(2, 0); c.closePath();
-    c.fill();
-    if (kind === 'parasol') {
-      c.strokeStyle = STEM; c.lineWidth = 0.6;
-      c.beginPath(); c.moveTo(0, -9); c.lineTo(0, -14); c.stroke();
-      c.fillStyle = color;
-      c.beginPath(); c.moveTo(-9, -13); c.quadraticCurveTo(0, -25, 9, -13); c.closePath(); c.fill();
-    } else {
-      c.fillStyle = color;
-      c.beginPath(); c.moveTo(-5, -7); c.quadraticCurveTo(kind === 'ram' ? 2 : 0, -18, 5, -7); c.closePath(); c.fill();
-    }
-    c.fillStyle = '#111';
-    c.fillRect(-0.7, -5.5, 0.9, 1.3);
-    c.fillRect(1.2, -5.5, 0.9, 1.3);
-    c.restore();
+    Art.cap(tctx2, {
+      x, y: y + 1, s, dir: 1, t: t * 60, id: Math.round(t),
+      walk: t * 0.9,
+      glow: kind === 'glow',
+      prog: 0.15,
+      kind: kind === 'parasol' ? 'glide' : kind === 'base' || kind === 'glow' ? 'walk' : kind
+    });
   }
 
   function titleFrame(now) {
@@ -1930,7 +1749,7 @@
     gl.y += 22 * dt;
     gl.x += Math.sin(t * 0.8) * 10 * dt + 6 * dt;
     if (gl.y > ground) { gl.y = -40; gl.x = w * (0.1 + ((Math.floor(t) * 37) % 70) / 100); }
-    drawTitleCap(gl.x, gl.y, s, 'parasol', 0);
+    drawTitleCap(gl.x, gl.y, s, 'parasol', t);
   }
 
   // ---------- Ciclo principale ----------

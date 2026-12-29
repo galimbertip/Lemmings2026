@@ -12,6 +12,7 @@ const CORE = [
   'js/version.js',
   'js/levels.js',
   'js/firebase-config.js',
+  'js/art.js',
   'js/game.js',
   'js/audio.js',
   'js/sync.js',

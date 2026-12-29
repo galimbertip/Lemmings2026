@@ -113,12 +113,13 @@
 </div>
 
 <div id="rotate" class="rotate">
+  <canvas id="rotate-canvas" aria-hidden="true"></canvas>
   <svg width="140" height="140" viewBox="0 0 160 160" aria-hidden="true">
     <rect x="56" y="22" width="48" height="84" rx="8" fill="none" stroke="#24323F" stroke-width="3"/>
     <rect x="38" y="76" width="84" height="48" rx="8" fill="#121C26" stroke="#3DE8F0" stroke-width="3"/>
     <path d="M118 40 Q140 52 136 76" fill="none" stroke="#3DE8F0" stroke-width="2.4" stroke-linecap="round"/>
     <path d="M130 72 L136 78 L142 70" fill="none" stroke="#3DE8F0" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-    <g transform="translate(80 114)"><rect x="-3" y="-12" width="6" height="11" rx="2" fill="#EFE8FF"/><path d="M-7 -11 Q0 -24 7 -11 Z" fill="#8A5CF6"/></g>
+    <g transform="translate(80 118)"><path d="M-5 -14 Q-7 -5 -5 0 H5 Q7 -5 5 -14 Z" fill="#EFE8FF"/><ellipse cx="-2" cy="-8" rx="1.4" ry="2.2" fill="#150C2C"/><ellipse cx="3" cy="-8" rx="1.4" ry="2.2" fill="#150C2C"/><path d="M-13 -13 C-14 -26 -6 -33 0 -33 C6 -33 14 -26 13 -13 Q0 -9 -13 -13 Z" fill="#8A5CF6"/><ellipse cx="-5" cy="-25" rx="3.4" ry="1.7" fill="#D9C9FF" transform="rotate(-32 -5 -25)"/><circle cx="5" cy="-23" r="1.8" fill="#C0A5FB"/></g>
   </svg>
   <h1>Ruota il telefono</h1>
   <p>Nailcap si gioca in orizzontale: più spazio per la folla e per i tuoi pollici.</p>
@@ -128,6 +129,7 @@
 <script src="js/version.js"></script>
 <script src="js/levels.js"></script>
 <script src="js/firebase-config.js"></script>
+<script src="js/art.js"></script>
 <script src="js/game.js"></script>
 <script src="js/audio.js"></script>
 <script type="module" src="js/sync.js"></script>

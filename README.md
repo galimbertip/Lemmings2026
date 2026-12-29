@@ -74,7 +74,8 @@ index.html          pagina e interfaccia
 css/style.css       stile (palette GPverse)
 js/version.js       numero di versione + changelog mostrato nell'app
 js/levels.js        mondi e livelli
-js/game.js          motore: terreno, Nailcap, ruoli, riavvolgimento, disegno, input
+js/art.js           disegni: Nailcap e ruoli, sfondi dei 5 mondi, roccia, ingresso e uscita
+js/game.js          motore: terreno, Nailcap, ruoli, riavvolgimento, input
 js/firebase-config.js  configurazione Firebase (null = sincronizzazione spenta)
 js/sync.js          accesso Google e sincronizzazione dei progressi su Firestore
 js/audio.js         effetti, musica generativa e vento, sintetizzati con la Web Audio API
