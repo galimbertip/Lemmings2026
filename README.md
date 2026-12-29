@@ -5,7 +5,7 @@ Non controlli i Nailcap direttamente: assegni loro dei ruoli e li guidi fino all
 
 **Gioca:** https://galimbertip.github.io/Lemmings2026/
 
-Versione attuale: **V.1.0.1** — changelog dal pulsante della versione in alto a destra nel gioco, oppure [CHANGELOG.md](CHANGELOG.md).
+Versione attuale: **V.1.1.0** — changelog dal pulsante della versione in alto a destra nel gioco, oppure [CHANGELOG.md](CHANGELOG.md).
 
 Si gioca nel browser di telefono, tablet e PC; si può installare sulla schermata Home e, dopo la prima apertura, funziona anche offline.
 

@@ -1,7 +1,16 @@
 // Versione: V.maior.minor.patch — aggiornare a ogni rilascio insieme a CHANGELOG.md
-window.NAILCAP_VERSION = 'V.1.0.1';
+window.NAILCAP_VERSION = 'V.1.1.0';
 
 window.NAILCAP_CHANGELOG = [
+  {
+    version: 'V.1.1.0',
+    date: '2026-12-29',
+    items: [
+      "Funghetti ridisegnati: ogni ruolo ha forma e animazione proprie, anche sui pulsanti.",
+      "Cinque mondi diversi: sottobosco, tronchi, luna, caverna e rete di micelio.",
+      "Roccia, piante, ingresso e casa-fungo d'uscita dipinti; pulsanti dei ruoli più grandi."
+    ]
+  },
   {
     version: 'V.1.0.1',
     date: '2026-11-03',

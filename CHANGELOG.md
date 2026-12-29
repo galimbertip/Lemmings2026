@@ -2,6 +2,11 @@
 
 Formato delle versioni: **V.maior.minor.patch**.
 
+## V.1.1.0 — 2026-12-29
+- Funghetti ridisegnati: ogni ruolo ha forma e animazione proprie, anche sui pulsanti.
+- Cinque mondi diversi: sottobosco, tronchi, luna, caverna e rete di micelio.
+- Roccia, piante, ingresso e casa-fungo d'uscita dipinti; pulsanti dei ruoli più grandi.
+
 ## V.1.0.1 — 2026-11-03
 - Nuova Verifica della sincronizzazione nel menu Livelli: controlla passo per passo connessione, accesso Google, lettura e scrittura del database, e spiega cosa sistemare in Firebase
 - Pulsante Copia la verifica per mandare il risultato a chi ti aiuta
